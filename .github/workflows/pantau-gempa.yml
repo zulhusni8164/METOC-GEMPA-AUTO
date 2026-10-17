@@ -1,0 +1,33 @@
+name: METOC Gempa Auto (Percuma)
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_notification:
+        description: 'Hantar ujian push sahaja (true/false)'
+        required: false
+        default: 'false'
+permissions:
+  contents: read
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        working-directory: cron
+        run: npm install --omit=dev --no-audit --no-fund
+      - name: Check MET Malaysia and send push
+        working-directory: cron
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
+          VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
+          VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
+          METOC_TEST_ONLY: ${{ inputs.test_notification || 'false' }}
+        run: node poll.js
