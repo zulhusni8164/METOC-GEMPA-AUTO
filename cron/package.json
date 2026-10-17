@@ -1,0 +1,9 @@
+{
+ "name":"metoc-gempa-free-scheduler",
+ "private":true,
+ "version":"1.0.0",
+ "description":"No-billing METOC monitor for GitHub Actions + Firebase Spark",
+ "engines":{"node":">=20"},
+ "scripts":{"check":"node poll.js","test":"node --test ../tests/*.test.cjs"},
+ "dependencies":{"firebase-admin":"^13.4.0","web-push":"^3.6.7"}
+}
