@@ -25,7 +25,7 @@ async function main(){
    const subscription=doc.data().subscription;
    if(!isValidSubscription(subscription)){failed++;continue;}
    try{await push.sendNotification(subscription,JSON.stringify(payload),{TTL:3600});sent++;}
-   catch(e){failed++;if([404,410].includes(Number(e.statusCode)))await doc.ref.delete();console.log('Device push rejected:',doc.id,e.statusCode||e.message);}
+   catch(e){failed++;if([404,410].includes(Number(e.statusCode)))await doc.ref.delete();console.log('Device push rejected:',e.statusCode||e.message,'APPLE_REASON:',String(e.body||e.message||'').slice(0,500));}
   }
   console.log('Push sent:',sent,'failed:',failed,'registered:',devices.size);
   return {sent,failed,registered:devices.size};
