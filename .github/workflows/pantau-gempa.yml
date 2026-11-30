@@ -42,5 +42,6 @@ jobs:
           VAPID_PUBLIC_KEY: ${{ secrets.VAPID_PUBLIC_KEY }}
           VAPID_PRIVATE_KEY: ${{ secrets.VAPID_PRIVATE_KEY }}
           VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
+          MET_API_TOKEN: ${{ secrets.MET_API_TOKEN }}
           METOC_TEST_ONLY: ${{ inputs.test_notification || 'false' }}
         run: node poll.js
