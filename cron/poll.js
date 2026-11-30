@@ -1,19 +1,25 @@
 
 'use strict';
 
+// METOC GEMPA AUTO V2
+// Official MET Malaysia data via data.gov.my
+
 const admin = require('firebase-admin');
 const push = require('web-push');
-const {
-  parseOfficial,
-  issuedFromHtml,
-  isValidSubscription,
-  MET_URL
-} = require('./core');
+const crypto = require('node:crypto');
+
+const { isValidSubscription } = require('./core');
+
+const API_URL =
+  'https://api.data.gov.my/weather/warning/earthquake?sort=-utcdatetime&limit=100';
+
+const SOURCE = 'MET Malaysia via data.gov.my';
+const SOURCE_VERSION = 'met-api-v2';
 
 function need(name) {
-  const s = process.env[name];
-  if (!s) throw Error('Missing GitHub secret: ' + name);
-  return s;
+  const value = process.env[name];
+  if (!value) throw Error('Missing GitHub secret: ' + name);
+  return value;
 }
 
 function truncate(s, n = 190) {
@@ -24,41 +30,115 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function parseEvent(row) {
+  const utc = String(row.utcdatetime || '');
+  const stamp = Date.parse(
+    /(?:Z|[+-]\d{2}:\d{2})$/i.test(utc) ? utc : utc + 'Z'
+  );
+
+  const location = String(
+    row.location_original || row.location || ''
+  ).trim();
+
+  if (
+    !Number.isFinite(stamp) ||
+    !location ||
+    row.magdefault == null ||
+    row.lat == null ||
+    row.lon == null ||
+    !Number.isFinite(Number(row.magdefault)) ||
+    !Number.isFinite(Number(row.lat)) ||
+    !Number.isFinite(Number(row.lon)) ||
+    Math.abs(Number(row.lat)) > 90 ||
+    Math.abs(Number(row.lon)) > 180
+  ) {
+    throw Error('Invalid MET Malaysia event data');
+  }
+
+  const time = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Kuala_Lumpur',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23'
+  }).format(new Date(stamp)) + ' MYT';
+
+  const lat = Number(row.lat);
+  const lon = Number(row.lon);
+
+  const coordinate =
+    Math.abs(lat).toFixed(4) + '° ' +
+    (lat >= 0 ? 'N' : 'S') + ', ' +
+    Math.abs(lon).toFixed(4) + '° ' +
+    (lon >= 0 ? 'E' : 'W');
+
+  const event = {
+    time,
+    coordinate,
+    location,
+    magnitude: String(row.magdefault),
+    distance: String(
+      row.n_distancemas || row.n_distancerest || ''
+    ),
+    depth: row.depth == null ? '' : row.depth + ' km',
+    assessment: 'Tiada penilaian tsunami dalam rekod API ini.',
+    latitude: lat,
+    longitude: lon,
+    magnitude_type: String(row.magtypedefault || ''),
+    utc: new Date(stamp).toISOString(),
+    source: SOURCE
+  };
+
+  const key = crypto.createHash('sha256')
+    .update([event.utc, lat, lon].join('|'))
+    .digest('hex');
+
+  return { event, key, stamp };
+}
+
 async function fetchMET() {
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      const url = new URL(MET_URL);
+      console.log('MET API attempt:', attempt + '/3');
 
-      console.log('MET Malaysia attempt:', attempt + '/3');
-      console.log('Source:', url.href);
-
-      const r = await fetch(url, {
+      const r = await fetch(API_URL, {
         signal: AbortSignal.timeout(30000),
         headers: {
+          'accept': 'application/json',
           'cache-control': 'no-cache',
-          'pragma': 'no-cache',
-          'user-agent': 'METOC-Free-Monitor/1.1',
-          'accept': 'text/html,application/xhtml+xml'
+          'user-agent': 'METOC-Free-Monitor/2.0'
         }
       });
 
       console.log('HTTP status:', r.status);
 
       if (!r.ok) {
-        throw Error('MET HTTP ' + r.status);
+        throw Error('MET API HTTP ' + r.status);
       }
 
-      const html = await r.text();
+      const data = await r.json();
 
-      if (!html.trim()) {
-        throw Error('Empty MET Malaysia response');
+      if (!Array.isArray(data) || !data.length) {
+        throw Error('Empty or invalid MET API response');
       }
 
-      return { html, status: r.status };
+      const records = data
+        .filter(row => row.visible === true)
+        .map(parseEvent)
+        .sort((a, b) => a.stamp - b.stamp);
+
+      if (!records.length) {
+        throw Error('No visible earthquake records');
+      }
+
+      return { records, status: r.status };
 
     } catch (e) {
-      console.error('Fetch failed:', e.message);
-      console.error('Error cause:', e.cause || e.message);
+      console.error('API error:', e.message);
+      console.error('Cause:', e.cause || e.message);
 
       if (attempt === 3) throw e;
 
@@ -86,20 +166,14 @@ async function main() {
 
   const db = admin.firestore();
   const stateRef = db.doc('metoc_state/current');
-  const previousSnap = await stateRef.get();
-
-  const previous = previousSnap.exists
-    ? previousSnap.data()
-    : {};
+  const snap = await stateRef.get();
+  const previous = snap.exists ? snap.data() : {};
 
   const attemptAt = new Date().toISOString();
-  const testOnly = process.env.METOC_TEST_ONLY === 'true';
-
-  const vapidPub = need('VAPID_PUBLIC_KEY');
 
   push.setVapidDetails(
     process.env.VAPID_SUBJECT || 'mailto:admin@example.com',
-    vapidPub,
+    need('VAPID_PUBLIC_KEY'),
     need('VAPID_PRIVATE_KEY')
   );
 
@@ -138,9 +212,7 @@ async function main() {
 
         console.log(
           'Device push rejected:',
-          e.statusCode || e.message,
-          'APPLE_REASON:',
-          String(e.body || e.message || '').slice(0, 500)
+          e.statusCode || e.message
         );
       }
     }
@@ -151,14 +223,10 @@ async function main() {
       'registered:', devices.size
     );
 
-    return {
-      sent,
-      failed,
-      registered: devices.size
-    };
+    return { sent, failed, registered: devices.size };
   }
 
-  if (testOnly) {
+  if (process.env.METOC_TEST_ONLY === 'true') {
     const stats = await deliver({
       title: 'METOC • UJIAN NOTIFIKASI',
       body: 'Ini ujian cloud percuma, bukan gempa sebenar.',
@@ -181,96 +249,150 @@ async function main() {
   }
 
   try {
-    const { html, status } = await fetchMET();
+    const { records, status } = await fetchMET();
 
-    const { event, key } = parseOfficial(html);
-    const issued = issuedFromHtml(html);
+    const latest = records[records.length - 1];
 
-    const seen = Array.isArray(previous.seen_keys)
-      ? previous.seen_keys
-      : [];
-
-    const changed = Boolean(
-      previous.key &&
-      previous.key !== key &&
-      !seen.includes(key)
+    const previousWatermark = Date.parse(
+      previous.api_watermark || ''
     );
+
+    const migration =
+      previous.source_version !== SOURCE_VERSION ||
+      !Number.isFinite(previousWatermark);
+
+    const seen = new Set(
+      Array.isArray(previous.seen_keys)
+        ? previous.seen_keys
+        : []
+    );
+
+    const newEvents = migration
+      ? []
+      : records.filter(item =>
+          item.stamp > previousWatermark &&
+          !seen.has(item.key)
+        );
 
     const successAt = new Date().toISOString();
 
-    const updated = {
-      event,
-      key,
-      checked_at: successAt,
-      seen_keys: [...new Set([...seen, key])].slice(-150),
-
-      diagnostics: {
-        ...(previous.diagnostics || {}),
-        last_attempt_at: attemptAt,
-        last_success_at: successAt,
-        last_source_issued_text: issued || '',
-        last_result: changed
-          ? 'Laporan baharu ditemui'
-          : 'Semakan berjaya; tiada laporan baharu',
-        last_http_status: status
-      },
-
-      last_error: null
+    const diagnostics = {
+      ...(previous.diagnostics || {}),
+      last_attempt_at: attemptAt,
+      last_success_at: successAt,
+      last_http_status: status,
+      last_source_issued_text: '',
+      last_source_event_at: latest.event.utc,
+      source: SOURCE,
+      last_result: migration
+        ? 'API baharu berjaya; baseline disimpan'
+        : newEvents.length
+          ? newEvents.length + ' laporan baharu ditemui'
+          : 'Semakan berjaya; tiada laporan baharu'
     };
 
-    if (changed) {
+    if (migration) {
+      console.log(
+        'BASELINE SAVED: No historical alerts sent'
+      );
+    }
+
+    for (const item of newEvents) {
+      if (seen.has(item.key)) continue;
+
+      const event = item.event;
+
+      await db.doc('metoc_events/' + item.key).set({
+        event,
+        key: item.key,
+        detected_at: successAt
+      }, { merge: true });
+
       const stats = await deliver({
         title: 'GEMPA BUMI WOI!!!',
-        body: `M${event.magnitude} • ${truncate(event.location, 100)} • ${event.time}`,
+        body:
+          'M' + event.magnitude + ' • ' +
+          truncate(event.location, 100) +
+          ' • ' + event.time,
         type: 'earthquake',
-        key,
-        tag: 'metoc-gempa-' + key.slice(0, 18)
+        key: item.key,
+        tag: 'metoc-gempa-' + item.key.slice(0, 18)
       });
 
-      updated.diagnostics.last_push_attempt_at = successAt;
+      diagnostics.last_push_attempt_at = successAt;
 
-      updated.diagnostics.last_push_result =
-        `Dihantar ${stats.sent}, gagal ${stats.failed}`;
+      diagnostics.last_push_result =
+        'Dihantar ' + stats.sent +
+        ', gagal ' + stats.failed;
 
-      updated.diagnostics.last_event_detected_at = successAt;
+      diagnostics.last_event_detected_at = successAt;
 
       if (stats.sent > 0) {
-        updated.diagnostics.last_push_service_accepted_at =
+        diagnostics.last_push_service_accepted_at =
           new Date().toISOString();
       }
 
-      await db.doc('metoc_events/' + key).set({
-        event,
-        key,
-        detected_at: successAt
-      });
+      seen.add(item.key);
+
+      await stateRef.set({
+        seen_keys: [...seen].slice(-150),
+        diagnostics
+      }, { merge: true });
+    }
+
+    for (const item of records) {
+      seen.add(item.key);
+    }
+
+    const olderResponse =
+      !migration && latest.stamp < previousWatermark;
+
+    const updated = {
+      checked_at: successAt,
+      source_version: SOURCE_VERSION,
+      api_watermark: new Date(
+        migration
+          ? latest.stamp
+          : Math.max(previousWatermark, latest.stamp)
+      ).toISOString(),
+      seen_keys: [...seen].slice(-150),
+      diagnostics,
+      last_error: null
+    };
+
+    if (olderResponse) {
+      updated.diagnostics.last_result =
+        'Respons API lebih lama; data terakhir dikekalkan';
+      updated.last_error = 'API returned older data';
+    } else {
+      updated.event = latest.event;
+      updated.key = latest.key;
     }
 
     await stateRef.set(updated, { merge: true });
 
     console.log(JSON.stringify({
-      status: previous.key ? 'checked' : 'baseline',
-      changed,
-      location: event.location,
-      magnitude: event.magnitude,
+      status: migration ? 'baseline' : 'checked',
+      source: SOURCE,
+      newEvents: newEvents.length,
+      location: latest.event.location,
+      magnitude: latest.event.magnitude,
       at: successAt
     }));
 
   } catch (e) {
-    console.error('Semakan gagal:', e.stack || e.message);
-    console.error('Punca sebenar:', e.cause || e.message);
-
     const detail = [
       e.message,
       e.cause?.code,
       e.cause?.message
     ].filter(Boolean).join(' | ');
 
+    console.error('Semakan gagal:', e.stack || e.message);
+    console.error('Cause:', e.cause || e.message);
+
     await stateRef.set({
       last_error: truncate(detail),
-
       diagnostics: {
-        ...(previous.diagnostics || {}),
         last_attempt_at: attemptAt,
         last_result: 'Semakan gagal: ' + truncate(detail)
       }
@@ -282,6 +404,5 @@ async function main() {
 
 main().catch(e => {
   console.error(e.stack || e.message);
-  console.error('Error cause:', e.cause || e.message);
   process.exitCode = 1;
 });
