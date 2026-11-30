@@ -10,13 +10,42 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 3
 
     steps:
-      - name: Test English Earthquake Report
+      - name: Test Official MET API
+        env:
+          MET_API_TOKEN: ${{ secrets.MET_API_TOKEN }}
         run: |
-          curl -fL --connect-timeout 15 --max-time 45 \
-          "https://www.met.gov.my/data/IWR30004.html" \
-          -o report.html
+          set -e
 
-          grep -iE 'Assessment|tsunami|Magnitude|Issued' report.html
+          if [ -z "$MET_API_TOKEN" ]; then
+            echo "ERROR: MET_API_TOKEN missing"
+            exit 1
+          fi
+
+          TODAY=$(TZ=Asia/Kuala_Lumpur date +%F)
+          YESTERDAY=$(TZ=Asia/Kuala_Lumpur date -d yesterday +%F)
+
+          HTTP=$(curl -sS --connect-timeout 15 --max-time 45 \
+            -H "Authorization: METToken $MET_API_TOKEN" \
+            -H "Accept: application/json" \
+            "https://metapi4.met.gov.my/v2.1/data?datasetid=WARNING&datacategoryid=QUAKETSUNAMI&start_date=$YESTERDAY&end_date=$TODAY" \
+            -o response.json -w '%{http_code}')
+
+          echo "HTTP STATUS: $HTTP"
+          test "$HTTP" = "200"
+
+          jq -e '.results | type == "array"' response.json > /dev/null
+
+          jq '{
+            total_reports: (.results | length),
+            english_reports: (
+              [.results[] | .value.text.en.earthquake |
+              select(type == "string" and length > 0)] | length
+            ),
+            tsunami_assessments: (
+              [.results[] | .value.text.en.tsunami |
+              select(type == "string" and length > 0)] | length
+            )
+          }' response.json
