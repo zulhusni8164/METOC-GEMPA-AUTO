@@ -1,0 +1,22 @@
+
+name: TEST MET MALAYSIA ENGLISH
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Test English Earthquake Report
+        run: |
+          curl -fL --connect-timeout 15 --max-time 45 \
+          "https://met.gov.my/data/IWR30004.html" \
+          -o report.html
+
+          grep -iE 'Assessment|tsunami|Magnitude|Issued' report.html
