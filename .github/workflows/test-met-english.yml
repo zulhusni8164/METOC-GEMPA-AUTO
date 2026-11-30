@@ -16,7 +16,7 @@ jobs:
       - name: Test English Earthquake Report
         run: |
           curl -fL --connect-timeout 15 --max-time 45 \
-          "https://met.gov.my/data/IWR30004.html" \
+          "https://www.met.gov.my/data/IWR30004.html" \
           -o report.html
 
           grep -iE 'Assessment|tsunami|Magnitude|Issued' report.html
